@@ -97,6 +97,58 @@ class Semester(models.Model):
             Semester.objects.filter(is_active=True).exclude(pk=self.pk).update(is_active=False)
         super().save(*args, **kwargs)
 
+    def is_enrollment_active(self):
+        from django.utils import timezone
+        now = timezone.now().date()
+        if self.enrollment_start and self.enrollment_end:
+            return self.enrollment_start <= now <= self.enrollment_end
+        return False
+
+    def is_grade_submit_active(self):
+        from django.utils import timezone
+        now = timezone.now().date()
+        if self.grade_submit_deadline:
+            return now <= self.grade_submit_deadline
+        return False
+
+    def check_grade_submit_allowed(self):
+        from django.utils import timezone
+        now = timezone.now().date()
+        
+        if not self.grade_submit_deadline:
+            return True, None
+        
+        if now > self.grade_submit_deadline:
+            return False, f'成绩提交已截止（截止日期：{self.grade_submit_deadline}）'
+        
+        return True, None
+
+    def get_enrollment_status(self):
+        from django.utils import timezone
+        now = timezone.now().date()
+        
+        if not self.enrollment_start or not self.enrollment_end:
+            return 'not_configured'
+        
+        if now < self.enrollment_start:
+            return 'upcoming'
+        elif now > self.enrollment_end:
+            return 'closed'
+        else:
+            return 'active'
+
+    def get_grade_submit_status(self):
+        from django.utils import timezone
+        now = timezone.now().date()
+        
+        if not self.grade_submit_deadline:
+            return 'not_configured'
+        
+        if now > self.grade_submit_deadline:
+            return 'closed'
+        else:
+            return 'active'
+
 
 class TeachingPlan(models.Model):
     major = models.ForeignKey(

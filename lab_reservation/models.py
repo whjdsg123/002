@@ -92,6 +92,22 @@ class Lab(models.Model):
     def full_location(self):
         return f'{self.building}{self.floor}楼{self.room_number}室'
 
+    def generate_qr_code(self):
+        from core.utils import generate_qr_code
+        
+        qr_data = f'lab:{self.id}:{self.code}:{self.name}'
+        
+        qr_image = generate_qr_code(qr_data, size=300)
+        if qr_image:
+            self.qr_code.save(f'lab_{self.code}_qr.png', qr_image, save=False)
+            return True
+        return False
+
+    def save(self, *args, **kwargs):
+        if not self.qr_code:
+            self.generate_qr_code()
+        super().save(*args, **kwargs)
+
 
 class LabTimeSlot(models.Model):
     DAY_CHOICES = [
@@ -221,6 +237,80 @@ class Reservation(models.Model):
     def calculate_actual_duration(self):
         if self.check_in_time and self.check_out_time:
             return self.check_out_time - self.check_in_time
+        return None
+
+    def check_in(self, user=None):
+        from django.utils import timezone
+        
+        if self.status != ReservationStatus.APPROVED:
+            return False, '只有已通过的预约可以签到'
+        
+        if self.check_in_status == CheckInStatus.CHECKED_IN:
+            return False, '已签到'
+        
+        if self.check_in_status == CheckInStatus.CHECKED_OUT:
+            return False, '已签退'
+        
+        now = timezone.now()
+        today = now.date()
+        
+        if today != self.date:
+            return False, '非预约日期'
+        
+        self.check_in_status = CheckInStatus.CHECKED_IN
+        self.check_in_time = now
+        self.status = ReservationStatus.IN_PROGRESS
+        self.save(update_fields=['check_in_status', 'check_in_time', 'status'])
+        
+        if user:
+            try:
+                participant = self.participants.get(user=user)
+                participant.check_in_status = CheckInStatus.CHECKED_IN
+                participant.check_in_time = now
+                participant.save(update_fields=['check_in_status', 'check_in_time'])
+            except ReservationParticipant.DoesNotExist:
+                pass
+        
+        return True, '签到成功'
+
+    def check_out(self, user=None):
+        from django.utils import timezone
+        
+        if self.check_in_status != CheckInStatus.CHECKED_IN:
+            return False, '未签到'
+        
+        now = timezone.now()
+        
+        self.check_in_status = CheckInStatus.CHECKED_OUT
+        self.check_out_time = now
+        self.actual_duration = self.calculate_actual_duration()
+        self.status = ReservationStatus.COMPLETED
+        self.save(update_fields=['check_in_status', 'check_out_time', 'actual_duration', 'status'])
+        
+        if user:
+            try:
+                participant = self.participants.get(user=user)
+                participant.check_in_status = CheckInStatus.CHECKED_OUT
+                participant.check_out_time = now
+                participant.save(update_fields=['check_in_status', 'check_out_time'])
+            except ReservationParticipant.DoesNotExist:
+                pass
+        
+        return True, '签退成功'
+
+    @property
+    def qr_code_data(self):
+        return f'reservation:{self.id}:{self.lab.id}:{self.date}:{self.start_time}'
+
+    def generate_checkin_qr_code(self):
+        from core.utils import generate_qr_code
+        from django.core.files.base import ContentFile
+        
+        qr_data = self.qr_code_data
+        qr_image = generate_qr_code(qr_data, size=200)
+        
+        if qr_image:
+            return qr_image
         return None
 
 

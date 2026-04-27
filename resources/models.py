@@ -139,19 +139,24 @@ class Schedule(models.Model):
         super().clean()
 
     def check_conflict(self, exclude_self=False):
-        conflicts = Schedule.objects.filter(
-            room=self.room,
-            time_slot=self.time_slot,
-            course_offering__semester=self.course_offering.semester,
-            start_week__lte=self.end_week,
-            end_week__gte=self.start_week,
-            week_pattern=self.week_pattern if self.week_pattern != 'all' else ['all', 'odd', 'even']
-        )
-        if exclude_self:
-            conflicts = conflicts.exclude(pk=self.pk)
+        room_conflicts = self.get_room_conflicts(exclude_self=exclude_self)
+        teacher_conflicts = self.get_teacher_conflicts(exclude_self=exclude_self)
+        return room_conflicts.exists() or teacher_conflicts.exists()
+
+    def check_room_conflict(self, exclude_self=False):
+        conflicts = self.get_room_conflicts(exclude_self=exclude_self)
+        return conflicts.exists()
+
+    def check_teacher_conflict(self, exclude_self=False):
+        conflicts = self.get_teacher_conflicts(exclude_self=exclude_self)
         return conflicts.exists()
 
     def get_conflicting_schedules(self, exclude_self=False):
+        room_conflicts = self.get_room_conflicts(exclude_self=exclude_self)
+        teacher_conflicts = self.get_teacher_conflicts(exclude_self=exclude_self)
+        return list(room_conflicts) + list(teacher_conflicts)
+
+    def get_room_conflicts(self, exclude_self=False):
         conflicts = Schedule.objects.filter(
             room=self.room,
             time_slot=self.time_slot,
@@ -159,9 +164,66 @@ class Schedule(models.Model):
             start_week__lte=self.end_week,
             end_week__gte=self.start_week
         )
+        if self.week_pattern != 'all':
+            if self.week_pattern == 'odd':
+                conflicts = conflicts.filter(week_pattern__in=['all', 'odd'])
+            elif self.week_pattern == 'even':
+                conflicts = conflicts.filter(week_pattern__in=['all', 'even'])
         if exclude_self:
             conflicts = conflicts.exclude(pk=self.pk)
         return conflicts
+
+    def get_teacher_conflicts(self, exclude_self=False):
+        if not self.course_offering or not self.course_offering.teacher:
+            return Schedule.objects.none()
+        
+        teacher = self.course_offering.teacher
+        conflicts = Schedule.objects.filter(
+            course_offering__teacher=teacher,
+            time_slot=self.time_slot,
+            course_offering__semester=self.course_offering.semester,
+            start_week__lte=self.end_week,
+            end_week__gte=self.start_week
+        )
+        if self.week_pattern != 'all':
+            if self.week_pattern == 'odd':
+                conflicts = conflicts.filter(week_pattern__in=['all', 'odd'])
+            elif self.week_pattern == 'even':
+                conflicts = conflicts.filter(week_pattern__in=['all', 'even'])
+        if exclude_self:
+            conflicts = conflicts.exclude(pk=self.pk)
+        return conflicts
+
+    def get_conflict_details(self, exclude_self=False):
+        room_conflicts = self.get_room_conflicts(exclude_self=exclude_self)
+        teacher_conflicts = self.get_teacher_conflicts(exclude_self=exclude_self)
+        
+        details = {
+            'has_room_conflict': room_conflicts.exists(),
+            'has_teacher_conflict': teacher_conflicts.exists(),
+            'room_conflicts': [],
+            'teacher_conflicts': []
+        }
+        
+        for s in room_conflicts:
+            details['room_conflicts'].append({
+                'id': s.id,
+                'course': str(s.course_offering),
+                'room': str(s.room),
+                'time_slot': str(s.time_slot),
+                'teacher': str(s.course_offering.teacher.get_full_name() if s.course_offering.teacher else 'N/A')
+            })
+        
+        for s in teacher_conflicts:
+            details['teacher_conflicts'].append({
+                'id': s.id,
+                'course': str(s.course_offering),
+                'room': str(s.room),
+                'time_slot': str(s.time_slot),
+                'teacher': str(s.course_offering.teacher.get_full_name() if s.course_offering.teacher else 'N/A')
+            })
+        
+        return details
 
 
 class RoomLock(models.Model):
@@ -295,9 +357,11 @@ class ScheduleChange(models.Model):
 
     def check_resource_availability(self):
         if self.change_type == 'cancel':
-            return True, []
+            return True, [], []
 
         conflicts = []
+        teacher_conflicts = []
+        
         if self.new_room or self.new_time_slot:
             room = self.new_room if self.new_room else self.schedule.room
             time_slot = self.new_time_slot if self.new_time_slot else self.schedule.time_slot
@@ -315,7 +379,7 @@ class ScheduleChange(models.Model):
 
             if conflict_schedules.exists():
                 for s in conflict_schedules:
-                    conflicts.append(f'冲突: {s.course_offering.course.name} ({s.time_slot}) in {s.room.full_name}')
+                    conflicts.append(f'教室冲突: {s.course_offering.course.name} ({s.time_slot}) in {s.room.full_name}')
 
             conflict_locks = RoomLock.objects.filter(
                 room=room,
@@ -330,4 +394,25 @@ class ScheduleChange(models.Model):
                 for lock in conflict_locks:
                     conflicts.append(f'教室已锁定: {lock.reason}')
 
-        return len(conflicts) == 0, conflicts
+            if self.schedule.course_offering.teacher:
+                teacher = self.schedule.course_offering.teacher
+                
+                teacher_conflict_schedules = Schedule.objects.filter(
+                    course_offering__teacher=teacher,
+                    time_slot=time_slot,
+                    course_offering__semester=self.schedule.course_offering.semester,
+                    start_week__lte=end_week,
+                    end_week__gte=start_week
+                ).exclude(pk=self.schedule.pk)
+
+                if week_pattern != 'all':
+                    if week_pattern == 'odd':
+                        teacher_conflict_schedules = teacher_conflict_schedules.filter(week_pattern__in=['all', 'odd'])
+                    elif week_pattern == 'even':
+                        teacher_conflict_schedules = teacher_conflict_schedules.filter(week_pattern__in=['all', 'even'])
+
+                if teacher_conflict_schedules.exists():
+                    for s in teacher_conflict_schedules:
+                        teacher_conflicts.append(f'教师时间冲突: {teacher.get_full_name()} 在 {time_slot} 已有课程 {s.course_offering.course.name}')
+
+        return len(conflicts) == 0 and len(teacher_conflicts) == 0, conflicts, teacher_conflicts

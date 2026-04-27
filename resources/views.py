@@ -131,11 +131,17 @@ class ScheduleViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         schedule = serializer.save()
         
-        conflicts = schedule.check_conflict(exclude_self=True)
-        if conflicts:
+        conflict_details = schedule.get_conflict_details(exclude_self=True)
+        if conflict_details['has_room_conflict'] or conflict_details['has_teacher_conflict']:
             schedule.delete()
+            error_msg = '排课冲突: '
+            if conflict_details['has_room_conflict']:
+                error_msg += f'教室冲突 ({len(conflict_details["room_conflicts"])} 个), '
+            if conflict_details['has_teacher_conflict']:
+                error_msg += f'教师时间冲突 ({len(conflict_details["teacher_conflicts"])} 个), '
+            error_msg = error_msg.rstrip(', ')
             return Response(
-                {'error': '排课时间冲突'},
+                {'error': error_msg, 'conflict_details': conflict_details},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -143,16 +149,16 @@ class ScheduleViewSet(viewsets.ModelViewSet):
     def check_conflict(self, request, pk=None):
         schedule = self.get_object()
         
-        conflicts = schedule.get_conflicting_schedules(exclude_self=True)
+        conflict_details = schedule.get_conflict_details(exclude_self=True)
+        has_conflict = conflict_details['has_room_conflict'] or conflict_details['has_teacher_conflict']
         
-        if conflicts.exists():
-            serializer = ScheduleListSerializer(conflicts, many=True)
-            return Response({
-                'has_conflict': True,
-                'conflicts': serializer.data
-            })
-        
-        return Response({'has_conflict': False, 'conflicts': []})
+        return Response({
+            'has_conflict': has_conflict,
+            'has_room_conflict': conflict_details['has_room_conflict'],
+            'has_teacher_conflict': conflict_details['has_teacher_conflict'],
+            'room_conflicts': conflict_details['room_conflicts'],
+            'teacher_conflicts': conflict_details['teacher_conflicts']
+        })
 
     @action(detail=True, methods=['post'])
     def lock(self, request, pk=None):
@@ -274,11 +280,15 @@ class ScheduleChangeViewSet(viewsets.ModelViewSet):
     def check_availability(self, request, pk=None):
         change_request = self.get_object()
         
-        is_available, conflicts = change_request.check_resource_availability()
+        is_available, room_conflicts, teacher_conflicts = change_request.check_resource_availability()
+        
+        all_conflicts = room_conflicts + teacher_conflicts
         
         return Response({
             'is_available': is_available,
-            'conflicts': conflicts
+            'room_conflicts': room_conflicts,
+            'teacher_conflicts': teacher_conflicts,
+            'all_conflicts': all_conflicts
         })
 
     @action(detail=True, methods=['post'])
@@ -297,10 +307,11 @@ class ScheduleChangeViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
-        is_available, conflicts = change_request.check_resource_availability()
+        is_available, room_conflicts, teacher_conflicts = change_request.check_resource_availability()
         if not is_available:
+            all_conflicts = room_conflicts + teacher_conflicts
             return Response(
-                {'error': '资源不可用', 'conflicts': conflicts},
+                {'error': '资源不可用', 'room_conflicts': room_conflicts, 'teacher_conflicts': teacher_conflicts, 'all_conflicts': all_conflicts},
                 status=status.HTTP_400_BAD_REQUEST
             )
         

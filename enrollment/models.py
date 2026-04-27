@@ -238,6 +238,8 @@ class CourseSelectionWindow(models.Model):
     end_time = models.DateTimeField('结束时间')
     description = models.TextField('描述', blank=True, null=True)
     is_active = models.BooleanField('是否启用', default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         verbose_name = '选课时间窗口'
@@ -246,3 +248,83 @@ class CourseSelectionWindow(models.Model):
 
     def __str__(self):
         return f'{self.semester.name} - {self.name}'
+
+    @property
+    def is_open(self):
+        from django.utils import timezone
+        now = timezone.now()
+        return self.is_active and self.start_time <= now <= self.end_time
+
+    @property
+    def status(self):
+        from django.utils import timezone
+        now = timezone.now()
+        if not self.is_active:
+            return 'inactive'
+        if now < self.start_time:
+            return 'upcoming'
+        if now > self.end_time:
+            return 'closed'
+        return 'open'
+
+    @classmethod
+    def get_current_window(cls, semester=None):
+        from django.utils import timezone
+        now = timezone.now()
+        
+        if semester:
+            windows = cls.objects.filter(
+                semester=semester,
+                is_active=True,
+                start_time__lte=now,
+                end_time__gte=now
+            )
+        else:
+            windows = cls.objects.filter(
+                is_active=True,
+                start_time__lte=now,
+                end_time__gte=now
+            )
+        
+        return windows.first()
+
+    @classmethod
+    def can_enroll(cls, semester=None):
+        window = cls.get_current_window(semester)
+        return window is not None
+
+    @classmethod
+    def check_enrollment_allowed(cls, semester=None):
+        from django.utils import timezone
+        now = timezone.now()
+        
+        if semester:
+            if semester.enrollment_start and semester.enrollment_end:
+                if not (semester.enrollment_start <= now.date() <= semester.enrollment_end):
+                    return False, f'选课不在有效时间内（{semester.enrollment_start} 至 {semester.enrollment_end}）'
+            
+            windows = cls.objects.filter(
+                semester=semester,
+                is_active=True,
+                start_time__lte=now,
+                end_time__gte=now
+            )
+            if not windows.exists():
+                upcoming = cls.objects.filter(
+                    semester=semester,
+                    is_active=True,
+                    start_time__gt=now
+                ).order_by('start_time').first()
+                if upcoming:
+                    return False, f'选课窗口尚未开放，将于 {upcoming.start_time} 开始'
+                return False, '当前没有开放的选课窗口'
+        else:
+            windows = cls.objects.filter(
+                is_active=True,
+                start_time__lte=now,
+                end_time__gte=now
+            )
+            if not windows.exists():
+                return False, '当前没有开放的选课窗口'
+        
+        return True, None
